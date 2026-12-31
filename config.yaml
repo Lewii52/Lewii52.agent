@@ -1,0 +1,130 @@
+# ABCD Break & Retest Trading Signal Agent Configuration
+# All data sources used below are 100% free and require NO API keys.
+
+symbols:
+  - id: XAUUSD
+    display_name: XAUUSD (Gold)
+    enabled: true
+    providers:
+      - type: yahoo
+        symbol: GC=F
+        label: Yahoo GC=F (Gold Futures)
+        include_pre_post: true
+      - type: kraken
+        symbol: XAUTUSD
+        label: Kraken XAUTUSD (Spot Gold Proxy)
+      - type: coinbase
+        symbol: PAXG-USD
+        label: Coinbase PAXG-USD (Spot Gold Proxy)
+    decimals: 2
+
+  - id: BTCUSD
+    display_name: BTCUSD (Bitcoin)
+    enabled: true
+    providers:
+      - type: coinbase
+        symbol: BTC-USD
+        label: Coinbase BTC-USD
+      - type: kraken
+        symbol: XBTUSD
+        label: Kraken XBTUSD
+      - type: yahoo
+        symbol: BTC-USD
+        label: Yahoo BTC-USD
+    decimals: 2
+
+  - id: NASDAQ
+    display_name: NASDAQ (NAS100 / USTEC)
+    enabled: true
+    providers:
+      - type: yahoo
+        symbol: NQ=F
+        label: Yahoo NQ=F (Nasdaq-100 Futures)
+        include_pre_post: true
+      - type: yahoo
+        symbol: QQQ
+        label: Yahoo QQQ (Extended Hours Proxy)
+        include_pre_post: true
+      - type: yahoo
+        symbol: "^NDX"
+        label: Yahoo ^NDX (Nasdaq-100 Index)
+        include_pre_post: false
+    decimals: 2
+
+timeframes:
+  # Structure timeframe matching Screenshot 1 (15m A-B-C-D map).
+  # You can also add "5m" if you want lower-timeframe A-B-C setups too.
+  structure:
+    - "15m"
+  # Entry confirmation timeframes matching Screenshots 2 & 3 (5m & 3m).
+  entry:
+    - "5m"
+    - "3m"
+
+sessions:
+  # All sessions enabled (Asia, London, New York, Off-Hours/Weekend).
+  # Set mode to "all" to never block signals by time of day.
+  mode: all
+
+strategy:
+  # Exact Risk:Reward from prompt (1:5)
+  risk_reward: 5.0
+  # Stop loss sits strictly at the last (confirmation) candle high (bearish) / low (bullish)
+  sl_buffer_pct: 0.0
+  # Minimum risk as % of entry price to ignore degenerate zero-risk candles
+  min_risk_pct: 0.0001
+  # Maximum risk as % of entry price to guard against extreme news spikes (0 disables)
+  max_risk_pct: 0.02
+
+  # Swing pivot detection on structure timeframe
+  pivot_left: 3
+  pivot_right: 2
+  # How many recent structure candles to scan for A-B-C patterns
+  structure_lookback_bars: 180
+  # Minimum A->B leg size relative to ATR(14)
+  min_ab_atr_mult: 0.8
+  # Minimum BOS break beyond A (in ATR fraction) and require candle close beyond A
+  min_bos_atr_mult: 0.1
+  require_bos_close: true
+
+  # Point D retest zone around A level
+  retest_atr_mult: 0.45
+  retest_pct_min: 0.0008
+  # Allow a slight rejection wick past A (like Screenshots 1, 2, 3)
+  max_pierce_atr_mult: 1.0
+  # Require at least one pullback candle on the correct side of A before D
+  min_bars_since_c: 2
+  # Maximum number of recent closed entry candles to check (helps absorb cron jitter)
+  signal_freshness_bars: 2
+
+patterns:
+  # Bearish: Bearish Engulfing, Inverted Hammer, Evening Star
+  # Bullish: Bullish Engulfing, Hammer, Morning Star
+  enabled:
+    - engulfing
+    - hammer
+    - star
+  engulfing_tolerance_pct: 0.0002
+  min_body_ratio: 0.35
+  hammer_wick_to_body: 2.0
+  hammer_max_body_ratio: 0.38
+  hammer_max_opp_wick_ratio: 0.25
+  hammer_min_range_atr_mult: 0.5
+  star_outer_body_ratio: 0.40
+  star_mid_max_body_ratio: 0.45
+
+notifications:
+  # Attach an annotated TradingView-style PNG chart showing A, B, C, D, Entry, SL, TP
+  send_chart: true
+  # Display timestamps in UTC (and optionally add a secondary tz offset in hours, e.g. 3 for EAT)
+  secondary_tz_label: "EAT"
+  secondary_tz_offset_hours: 3
+  # Prevent duplicate alerts for the same structure/candle
+  dedup_ttl_hours: 72
+  # Send a short alert only when a signal triggers (keep quiet on empty scans)
+  max_signals_per_run: 10
+  # Loop mode interval (seconds) when running continuously locally or on a VPS
+  loop_interval_seconds: 180
+
+state:
+  path: data/state.json
