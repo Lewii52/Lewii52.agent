@@ -51,14 +51,26 @@ def test_format_message_and_chart_render():
         take_profit=3582.5,
         risk_reward=5.0,
         session="New York",
-        data_source="Kraken XAUTUSD (Spot Gold Proxy)",
+        data_source="Coinbase BTC-USD",
         decimals=2,
+        partial_tp=3594.5,
+        partial_tp_rr=3.0,
+        partial_tp_pct=50,
+        move_sl_to_be=True,
+        htf_ema_period=20,
+        htf_ema_value=3625.0,
         candles_for_chart=bars,
         pattern_indices=(23, 24),
     )
-    msg = format_signal_message(sig)
+    msg = format_signal_message(sig, account_cfg={"starting_balance_usd": 50.0, "default_risk_pct": 2.0})
     assert "SELL SIGNAL" in msg
     assert "1:5" in msg
+    assert "TP1 (50% @ 1:3)" in msg
+    assert "move SL to Entry (BE)" in msg
+    assert "1h Trend:" in msg
+    assert "EMA20" in msg
+    assert "$50 acct" in msg
+    assert "$1.00" in msg
     assert "3618.50" in msg
     assert "3582.50" in msg
 

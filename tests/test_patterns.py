@@ -68,3 +68,14 @@ def test_morning_star():
     bars.append(_bar(18, 100.0, 102.0, 99.9, 101.8))  # strong bullish above midpoint (101.2)
     matches = detect_patterns_at(bars, 18, "bullish")
     assert any(m.name == "Morning Star" for m in matches)
+
+
+def test_inverted_hammer_only_excludes_bullish_hammer():
+    cfg = {"enabled": ["engulfing", "inverted_hammer"]}
+    bars_inv = _baseline()
+    bars_inv.append(_bar(16, 100.2, 103.5, 99.9, 100.0))
+    assert any(m.name == "Inverted Hammer" for m in detect_patterns_at(bars_inv, 16, "bearish", cfg))
+
+    bars_ham = _baseline()
+    bars_ham.append(_bar(16, 100.0, 100.3, 96.5, 100.2))
+    assert not any(m.name == "Hammer" for m in detect_patterns_at(bars_ham, 16, "bullish", cfg))

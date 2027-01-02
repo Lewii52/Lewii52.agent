@@ -207,7 +207,7 @@ def detect_patterns_at(
                         candles=(prev, curr),
                     )
                 )
-        if "hammer" in enabled:
+        if "hammer" in enabled or "inverted_hammer" in enabled:
             if is_inverted_hammer(
                 curr,
                 atr,
@@ -250,7 +250,7 @@ def detect_patterns_at(
                         candles=(prev, curr),
                     )
                 )
-        if "hammer" in enabled:
+        if "hammer" in enabled or "bullish_hammer" in enabled:
             if is_hammer(
                 curr,
                 atr,

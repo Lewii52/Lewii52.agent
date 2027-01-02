@@ -98,6 +98,12 @@ class TradeSignal:
     session: str
     data_source: str
     decimals: int = 2
+    partial_tp: float | None = None
+    partial_tp_rr: float | None = None
+    partial_tp_pct: int = 50
+    move_sl_to_be: bool = True
+    htf_ema_period: int | None = None
+    htf_ema_value: float | None = None
     candles_for_chart: tuple[Candle, ...] = field(default_factory=tuple, repr=False)
     pattern_indices: tuple[int, ...] = field(default_factory=tuple, repr=False)
 

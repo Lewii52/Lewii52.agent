@@ -124,3 +124,61 @@ def test_session_classification_all_sessions():
     assert classify_session(datetime(2026, 12, 30, 14, 0, tzinfo=timezone.utc)) == "London / New York Overlap"
     assert classify_session(datetime(2026, 12, 30, 18, 0, tzinfo=timezone.utc)) == "New York"
     assert classify_session(datetime(2026, 12, 26, 12, 0, tzinfo=timezone.utc)) == "Weekend / 24/7 Crypto"
+
+
+def test_a2_session_trend_and_partial_tp():
+    from src.strategy import is_session_allowed
+
+    sess_cfg = {"mode": "filtered", "allowed": ["London / New York Overlap", "New York"]}
+    assert not is_session_allowed(datetime(2026, 12, 30, 3, 0, tzinfo=timezone.utc), sess_cfg)   # Asia
+    assert not is_session_allowed(datetime(2026, 12, 30, 9, 0, tzinfo=timezone.utc), sess_cfg)   # London
+    assert is_session_allowed(datetime(2026, 12, 30, 14, 0, tzinfo=timezone.utc), sess_cfg)      # Overlap
+    assert is_session_allowed(datetime(2026, 12, 30, 18, 0, tzinfo=timezone.utc), sess_cfg)      # NY
+    assert not is_session_allowed(datetime(2026, 12, 26, 14, 0, tzinfo=timezone.utc), sess_cfg)  # Weekend
+
+    # Bearish ABCD structure
+    s_closes = [
+        3630, 3628, 3626, 3624, 3622, 3617,
+        3621, 3626, 3632, 3638, 3643,
+        3637, 3630, 3623, 3615, 3608, 3600, 3593, 3586,
+        3592, 3598, 3604, 3610, 3614, 3616,
+    ]
+    struct_bars = _make_series(s_closes, tf_min=15, start=datetime(2026, 12, 30, 8, 0, tzinfo=timezone.utc))
+    st = [s for s in detect_abcd_structures("BTCUSD", struct_bars, "15m", strategy_cfg={"pivot_left": 2, "pivot_right": 2}) if s.direction == "bearish"][0]
+
+    # Entry bars during London/NY Overlap (14:00 UTC)
+    base_e = datetime(2026, 12, 30, 13, 0, tzinfo=timezone.utc)
+    e_bars: list[Candle] = []
+    px = 3588.0
+    for i in range(18):
+        nxt = px + 1.5
+        e_bars.append(Candle(base_e + timedelta(minutes=5 * i), px, nxt + 0.5, px - 0.5, nxt, 50.0))
+        px = nxt
+    e_bars.append(Candle(base_e + timedelta(minutes=5 * 18), 3614.0, 3617.0, 3613.5, 3616.5, 60.0))
+    e_bars.append(Candle(base_e + timedelta(minutes=5 * 19), 3616.8, 3618.8, 3612.8, 3613.0, 80.0))
+
+    # Bullish 1h trend (close rising above EMA20) must BLOCK bearish setup
+    htf_up = _make_series([3500 + i * 5 for i in range(25)], tf_min=60)
+    assert evaluate_entry_signals(
+        "BTCUSD", "BTCUSD", "5m", e_bars, [st], "Test",
+        strategy_cfg={"risk_reward": 5.0, "partial_tp_rr": 3.0, "require_htf_trend": True, "htf_ema_period": 20},
+        htf_candles=htf_up,
+        sessions_cfg=sess_cfg,
+    ) == []
+
+    # Bearish 1h trend (close falling below EMA20) must ALLOW bearish setup + compute TP1 @ 1:3
+    htf_dn = _make_series([3700 - i * 5 for i in range(25)], tf_min=60)
+    sigs = evaluate_entry_signals(
+        "BTCUSD", "BTCUSD", "5m", e_bars, [st], "Test",
+        strategy_cfg={"risk_reward": 5.0, "partial_tp_rr": 3.0, "partial_tp_pct": 50, "move_sl_to_be_at_partial": True, "require_htf_trend": True, "htf_ema_period": 20},
+        htf_candles=htf_dn,
+        sessions_cfg=sess_cfg,
+    )
+    assert len(sigs) == 1
+    sig = sigs[0]
+    risk = sig.stop_loss - sig.entry
+    assert sig.partial_tp == pytest.approx(sig.entry - 3.0 * risk)
+    assert sig.take_profit == pytest.approx(sig.entry - 5.0 * risk)
+    assert sig.partial_tp_pct == 50
+    assert sig.move_sl_to_be is True
+    assert sig.htf_ema_period == 20

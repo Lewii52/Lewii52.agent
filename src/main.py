@@ -15,7 +15,7 @@ from .data_fetcher import fetch_with_fallback
 from .models import TradeSignal
 from .notifier import format_signal_message, send_telegram_signal, send_telegram_text
 from .state import SignalState
-from .strategy import detect_abcd_structures, evaluate_entry_signals
+from .strategy import classify_session, detect_abcd_structures, evaluate_entry_signals, is_session_allowed
 
 logger = logging.getLogger("abcd_agent")
 
@@ -24,27 +24,41 @@ def scan_once(
     cfg: dict[str, Any],
     dry_run: bool = False,
     save_charts_dir: str | None = None,
+    ignore_session: bool = False,
 ) -> list[TradeSignal]:
     symbols_cfg = [s for s in cfg.get("symbols", []) if s.get("enabled", True)]
     tf_cfg = cfg.get("timeframes", {})
     structure_tfs = list(tf_cfg.get("structure", ["15m"]))
-    entry_tfs = list(tf_cfg.get("entry", ["5m", "3m"]))
+    entry_tfs = list(tf_cfg.get("entry", ["5m"]))
+    trend_tf = tf_cfg.get("trend")
+    sessions_cfg = cfg.get("sessions", {})
     strategy_cfg = cfg.get("strategy", {})
     patterns_cfg = cfg.get("patterns", {})
     notif_cfg = cfg.get("notifications", {})
+    account_cfg = cfg.get("account", {})
     state_cfg = cfg.get("state", {})
+
+    now_utc = datetime.now(timezone.utc)
+    if not ignore_session and not is_session_allowed(now_utc, sessions_cfg):
+        allowed = ", ".join(sessions_cfg.get("allowed", []))
+        logger.info(
+            "Current session '%s' is outside allowed sessions (%s). Skipping scan.",
+            classify_session(now_utc),
+            allowed,
+        )
+        return []
 
     state = SignalState(
         path=state_cfg.get("path", "data/state.json"),
         ttl_hours=int(notif_cfg.get("dedup_ttl_hours", 72)),
     )
-    now_utc = datetime.now(timezone.utc)
     bot_token, chat_id = ("", "")
     if not dry_run:
         bot_token, chat_id = get_telegram_credentials()
 
     all_new_signals: list[TradeSignal] = []
     max_per_run = int(notif_cfg.get("max_signals_per_run", 10))
+    need_htf = bool(strategy_cfg.get("require_htf_trend", False)) and bool(trend_tf)
 
     for sym_cfg in symbols_cfg:
         sym_id = sym_cfg["id"]
@@ -53,9 +67,9 @@ def scan_once(
         decimals = int(sym_cfg.get("decimals", 2))
 
         cache: dict[str, tuple[list[Any], str]] = {}
-        needed_tfs = list(dict.fromkeys(structure_tfs + entry_tfs))
+        base_tfs = list(dict.fromkeys(structure_tfs + entry_tfs))
 
-        for tf in needed_tfs:
+        for tf in base_tfs:
             try:
                 candles, source = fetch_with_fallback(providers, tf, min_bars=30, now_utc=now_utc)
                 cache[tf] = (candles, source)
@@ -71,6 +85,31 @@ def scan_once(
                 )
             except Exception as exc:
                 logger.error("[%s] Failed to fetch %s data: %s", sym_id, tf, exc)
+
+        # Fetch 1h trend candles from the SAME provider label used by entry/structure
+        # so EMA20 price scale matches the alert price (e.g. QQQ vs QQQ, never NQ=F vs QQQ).
+        if need_htf and trend_tf:
+            preferred_label = next((cache[t][1] for t in entry_tfs + structure_tfs if t in cache), None)
+            ordered_providers = (
+                sorted(providers, key=lambda p: 0 if p.get("label", f"{p['type']}:{p['symbol']}") == preferred_label else 1)
+                if preferred_label
+                else providers
+            )
+            try:
+                candles, source = fetch_with_fallback(ordered_providers, trend_tf, min_bars=30, now_utc=now_utc)
+                cache[trend_tf] = (candles, source)
+                logger.info(
+                    "[%s] %s: %d closed bars via %s (last=%s close=%.*f)",
+                    sym_id,
+                    trend_tf,
+                    len(candles),
+                    source,
+                    candles[-1].timestamp.strftime("%Y-%m-%d %H:%M"),
+                    decimals,
+                    candles[-1].close,
+                )
+            except Exception as exc:
+                logger.error("[%s] Failed to fetch %s data: %s", sym_id, trend_tf, exc)
 
         # Detect active A-B-C structures across configured structure timeframes
         active_structures = []
@@ -98,7 +137,9 @@ def scan_once(
         if not active_structures:
             continue
 
-        # Check point D confirmation patterns on 5m and 3m
+        htf_candles = cache[trend_tf][0] if (need_htf and trend_tf in cache) else None
+
+        # Check point D confirmation patterns on configured entry timeframe(s)
         for e_tf in entry_tfs:
             if e_tf not in cache:
                 continue
@@ -113,6 +154,8 @@ def scan_once(
                 strategy_cfg=strategy_cfg,
                 patterns_cfg=patterns_cfg,
                 decimals=decimals,
+                htf_candles=htf_candles,
+                sessions_cfg=None if ignore_session else sessions_cfg,
             )
             for sig in signals:
                 if state.has(sig.level_dedup_key) or state.has(sig.dedup_key):
@@ -134,6 +177,7 @@ def scan_once(
                         sig,
                         secondary_tz_label=str(notif_cfg.get("secondary_tz_label", "EAT")),
                         secondary_tz_offset_hours=int(notif_cfg.get("secondary_tz_offset_hours", 3)),
+                        account_cfg=account_cfg,
                     ))
                     print("=" * 64 + "\n")
                 else:
@@ -147,6 +191,7 @@ def scan_once(
                         signal=sig,
                         send_chart=bool(notif_cfg.get("send_chart", True)),
                         notif_cfg=notif_cfg,
+                        account_cfg=account_cfg,
                     )
                     logger.info("Sent Telegram alert: %s %s %s", sig.symbol, sig.direction, sig.pattern_name)
                     state.mark(sig.level_dedup_key, now_utc=now_utc)
@@ -217,6 +262,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--once", action="store_true", help="Run a single scan cycle (default for GitHub Actions)")
     p.add_argument("--loop", action="store_true", help="Continuously scan every loop_interval_seconds")
     p.add_argument("--backtest", action="store_true", help="Replay strategy over recent free OHLCV history")
+    p.add_argument("--ignore-session", action="store_true", help="Bypass session filter for manual testing")
     p.add_argument("--test-telegram", action="store_true", help="Send a quick connectivity test message to Telegram")
     p.add_argument("--save-charts", default=None, help="Optional directory to save generated PNG charts")
     p.add_argument("--verbose", action="store_true", help="Enable debug logging")
@@ -234,10 +280,17 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.test_telegram:
         token, chat_id = get_telegram_credentials()
+        bal = float(cfg.get("account", {}).get("starting_balance_usd", 50.0))
         ok = send_telegram_text(
             token,
             chat_id,
-            "✅ <b>ABCD Signal Agent connected!</b>\nMonitoring XAUUSD, BTCUSD, and NASDAQ on 5m & 3m (1:5 RR, all sessions).",
+            (
+                "✅ <b>ABCD Signal Agent (Option A2) connected!</b>\n"
+                "Markets: BTCUSD &amp; NASDAQ (5m entries, 15m ABCD)\n"
+                "Sessions: Overlap + NY (3:00 PM – 12:00 AM EAT, Mon–Fri)\n"
+                "Filter: 1h EMA20 trend | Engulfing + Inverted Hammer\n"
+                f"Targets: 50% @ 1:3 (+ move SL to BE) → Final 1:5 | Start bal: ${bal:g}"
+            ),
         )
         print("Telegram test message sent." if ok else "Telegram returned ok=false.")
         return 0 if ok else 1
@@ -251,12 +304,12 @@ def main(argv: list[str] | None = None) -> int:
         logger.info("Starting continuous loop (interval=%ds)...", interval)
         while True:
             try:
-                scan_once(cfg, dry_run=args.dry_run, save_charts_dir=args.save_charts)
+                scan_once(cfg, dry_run=args.dry_run, save_charts_dir=args.save_charts, ignore_session=args.ignore_session)
             except Exception as exc:
                 logger.exception("Error during scan cycle: %s", exc)
             time.sleep(interval)
 
-    scan_once(cfg, dry_run=args.dry_run, save_charts_dir=args.save_charts)
+    scan_once(cfg, dry_run=args.dry_run, save_charts_dir=args.save_charts, ignore_session=args.ignore_session)
     return 0
 
 

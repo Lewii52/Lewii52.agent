@@ -172,17 +172,29 @@ def render_signal_chart(signal: TradeSignal, output_path: str | Path | None = No
     ax.set_ylim(y_min - y_pad, y_max + y_pad)
     ax.set_xlim(-1, n + right_pad + 3.0)
 
-    # De-overlap Entry / SL / TP text labels while keeping dashed rays at exact prices
+    # De-overlap Entry / SL / TP1 / TP2 text labels while keeping dashed rays at exact prices
     full_span = (y_max + y_pad) - (y_min - y_pad)
     min_gap = full_span * 0.045
-    raw_labels = sorted(
-        [
-            (signal.stop_loss, sl_color, f"SL {signal.stop_loss:.{signal.decimals}f}"),
-            (signal.entry, entry_color, f"ENTRY {signal.entry:.{signal.decimals}f}"),
-            (signal.take_profit, tp_color, f"TP 1:{signal.risk_reward:g} {signal.take_profit:.{signal.decimals}f}"),
-        ],
-        key=lambda item: item[0],
-    )
+    partial_color = "#0284c7"
+    label_items = [
+        (signal.stop_loss, sl_color, f"SL {signal.stop_loss:.{signal.decimals}f}"),
+        (signal.entry, entry_color, f"ENTRY {signal.entry:.{signal.decimals}f}"),
+    ]
+    if signal.partial_tp is not None and signal.partial_tp_rr is not None:
+        be_tag = "+BE" if signal.move_sl_to_be else ""
+        label_items.append(
+            (
+                signal.partial_tp,
+                partial_color,
+                f"TP1 ({signal.partial_tp_pct}% 1:{signal.partial_tp_rr:g}{be_tag}) {signal.partial_tp:.{signal.decimals}f}",
+            )
+        )
+        tp_label = f"TP2 1:{signal.risk_reward:g} {signal.take_profit:.{signal.decimals}f}"
+    else:
+        tp_label = f"TP 1:{signal.risk_reward:g} {signal.take_profit:.{signal.decimals}f}"
+    label_items.append((signal.take_profit, tp_color, tp_label))
+
+    raw_labels = sorted(label_items, key=lambda item: item[0])
     placed_y: list[float] = []
     for y_price, color, tag in raw_labels:
         ax.plot([box_x, box_x + box_w], [y_price, y_price], color=color, linewidth=1.2, linestyle="--", zorder=4)
@@ -195,7 +207,7 @@ def render_signal_chart(signal: TradeSignal, output_path: str | Path | None = No
             xy=(box_x + box_w, y_price),
             xytext=(box_x + box_w + 0.55, label_y),
             color=color,
-            fontsize=7.5,
+            fontsize=7.3,
             fontweight="bold",
             va="center",
             ha="left",

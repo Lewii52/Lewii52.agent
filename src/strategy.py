@@ -8,7 +8,7 @@ from .patterns import compute_atr, detect_patterns_at
 
 
 def classify_session(ts: datetime) -> str:
-    """Return informational trading session label (no session is ever blocked)."""
+    """Return informational trading session label."""
     u = ts.astimezone(timezone.utc)
     if u.weekday() == 5 or (u.weekday() == 6 and u.hour < 21) or (u.weekday() == 4 and u.hour >= 22):
         return "Weekend / 24/7 Crypto"
@@ -20,6 +20,28 @@ def classify_session(ts: datetime) -> str:
     if 16 <= h < 21:
         return "New York"
     return "Asia"
+
+
+def is_session_allowed(ts: datetime, sessions_cfg: dict[str, Any] | None = None) -> bool:
+    """Return True if the timestamp falls in an enabled session (mode='all' allows everything)."""
+    cfg = sessions_cfg or {}
+    if str(cfg.get("mode", "all")).lower() == "all":
+        return True
+    allowed = set(cfg.get("allowed", []))
+    if not allowed:
+        return True
+    return classify_session(ts) in allowed
+
+
+def compute_ema(candles: Sequence[Candle], period: int) -> float | None:
+    """Compute the latest Exponential Moving Average of candle closes."""
+    if not candles or period <= 0 or len(candles) < period:
+        return None
+    alpha = 2.0 / (period + 1.0)
+    ema = candles[0].close
+    for c in candles[1:]:
+        ema = alpha * c.close + (1.0 - alpha) * ema
+    return ema
 
 
 def find_pivots(
@@ -232,6 +254,8 @@ def evaluate_entry_signals(
     patterns_cfg: dict[str, Any] | None = None,
     decimals: int = 2,
     check_indices: Sequence[int] | None = None,
+    htf_candles: Sequence[Candle] | None = None,
+    sessions_cfg: dict[str, Any] | None = None,
 ) -> list[TradeSignal]:
     """
     Check closed `entry_candles` (5m or 3m) for qualifying point D confirmation
@@ -239,6 +263,10 @@ def evaluate_entry_signals(
     """
     cfg = strategy_cfg or {}
     rr_ratio = float(cfg.get("risk_reward", 5.0))
+    partial_tp_rr_raw = cfg.get("partial_tp_rr")
+    partial_tp_rr = float(partial_tp_rr_raw) if partial_tp_rr_raw else None
+    partial_tp_pct = int(cfg.get("partial_tp_pct", 50))
+    move_sl_to_be = bool(cfg.get("move_sl_to_be_at_partial", True))
     sl_buffer_pct = float(cfg.get("sl_buffer_pct", 0.0))
     min_risk_pct = float(cfg.get("min_risk_pct", 0.0001))
     max_risk_pct = float(cfg.get("max_risk_pct", 0.02))
@@ -247,8 +275,18 @@ def evaluate_entry_signals(
     max_pierce_atr_mult = float(cfg.get("max_pierce_atr_mult", 1.0))
     min_bars_since_c = int(cfg.get("min_bars_since_c", 2))
     freshness = int(cfg.get("signal_freshness_bars", 2))
+    require_htf_trend = bool(cfg.get("require_htf_trend", False))
+    htf_ema_period = int(cfg.get("htf_ema_period", 20))
 
     if len(entry_candles) < 15 or not structures:
+        return []
+
+    htf_ema_val: float | None = None
+    htf_last_close: float | None = None
+    if htf_candles:
+        htf_ema_val = compute_ema(htf_candles, htf_ema_period)
+        htf_last_close = htf_candles[-1].close
+    if require_htf_trend and (htf_ema_val is None or htf_last_close is None):
         return []
 
     if check_indices is None:
@@ -260,6 +298,13 @@ def evaluate_entry_signals(
     signals: list[TradeSignal] = []
 
     for struct in structures:
+        # 1h EMA trend alignment filter (only trade WITH higher-timeframe trend)
+        if require_htf_trend and htf_ema_val is not None and htf_last_close is not None:
+            if struct.direction == "bearish" and htf_last_close >= htf_ema_val:
+                continue
+            if struct.direction == "bullish" and htf_last_close <= htf_ema_val:
+                continue
+
         a_lvl = struct.a_level
         c_ts = struct.c.timestamp
 
@@ -268,6 +313,8 @@ def evaluate_entry_signals(
                 continue
             last_candle = entry_candles[idx]
             if last_candle.timestamp <= c_ts:
+                continue
+            if sessions_cfg and not is_session_allowed(last_candle.timestamp, sessions_cfg):
                 continue
 
             entry_atr = compute_atr(entry_candles[: idx + 1], period=14)
@@ -323,6 +370,14 @@ def evaluate_entry_signals(
                 if levels is None:
                     continue
                 entry, sl, tp = levels
+                risk_dist = abs(entry - sl)
+                partial_tp = None
+                if partial_tp_rr and 0 < partial_tp_rr < rr_ratio:
+                    partial_tp = (
+                        entry - partial_tp_rr * risk_dist
+                        if struct.direction == "bearish"
+                        else entry + partial_tp_rr * risk_dist
+                    )
 
                 # Slice a clean context window around the entry for chart rendering
                 chart_start = max(0, idx - 60)
@@ -348,6 +403,12 @@ def evaluate_entry_signals(
                         session=classify_session(last_candle.timestamp),
                         data_source=data_source,
                         decimals=decimals,
+                        partial_tp=partial_tp,
+                        partial_tp_rr=partial_tp_rr if partial_tp is not None else None,
+                        partial_tp_pct=partial_tp_pct,
+                        move_sl_to_be=move_sl_to_be,
+                        htf_ema_period=htf_ema_period if htf_ema_val is not None else None,
+                        htf_ema_value=htf_ema_val,
                         candles_for_chart=chart_candles,
                         pattern_indices=pattern_idxs,
                     )
