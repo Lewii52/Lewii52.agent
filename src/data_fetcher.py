@@ -203,6 +203,74 @@ def _fetch_yahoo(
     return drop_forming_candle(candles, timeframe, now_utc=now_utc)
 
 
+def _fetch_okx(inst_id: str, timeframe: str, now_utc: datetime) -> list[Candle]:
+    bar_map = {"1m": "1m", "3m": "3m", "5m": "5m", "15m": "15m", "30m": "30m", "1h": "1H"}
+    if timeframe not in bar_map:
+        raise ValueError(f"OKX unsupported tf: {timeframe}")
+
+    url = "https://www.okx.com/api/v5/market/candles"
+    resp = requests.get(
+        url,
+        params={"instId": inst_id, "bar": bar_map[timeframe], "limit": 300},
+        headers=DEFAULT_HEADERS,
+        timeout=REQUEST_TIMEOUT,
+    )
+    resp.raise_for_status()
+    payload = resp.json()
+    if payload.get("code") != "0":
+        raise RuntimeError(f"OKX API error for {inst_id}: {payload.get('msg')}")
+    rows = payload.get("data") or []
+    if not rows:
+        return []
+
+    # OKX format: [ts_ms, open, high, low, close, vol, ...]
+    candles = [
+        Candle(
+            timestamp=datetime.fromtimestamp(int(r[0]) / 1000.0, tz=timezone.utc),
+            open=float(r[1]),
+            high=float(r[2]),
+            low=float(r[3]),
+            close=float(r[4]),
+            volume=float(r[5]),
+        )
+        for r in rows
+    ]
+    return drop_forming_candle(candles, timeframe, now_utc=now_utc)
+
+
+def _fetch_hyperliquid(coin: str, timeframe: str, now_utc: datetime) -> list[Candle]:
+    supported = {"1m": 24, "3m": 48, "5m": 96, "15m": 168, "30m": 336, "1h": 480}
+    if timeframe not in supported:
+        raise ValueError(f"Hyperliquid unsupported tf: {timeframe}")
+
+    now_ms = int(now_utc.astimezone(timezone.utc).timestamp() * 1000)
+    start_ms = now_ms - supported[timeframe] * 3600 * 1000
+    url = "https://api.hyperliquid.xyz/info"
+    body = {
+        "type": "candleSnapshot",
+        "req": {"coin": coin, "interval": timeframe, "startTime": start_ms, "endTime": now_ms},
+    }
+    resp = requests.post(url, json=body, headers=DEFAULT_HEADERS, timeout=REQUEST_TIMEOUT)
+    resp.raise_for_status()
+    rows = resp.json()
+    if not isinstance(rows, list) or not rows:
+        return []
+
+    # Hyperliquid format: {"t": open_ms, "o": str, "h": str, "l": str, "c": str, "v": str}
+    candles = [
+        Candle(
+            timestamp=datetime.fromtimestamp(int(r["t"]) / 1000.0, tz=timezone.utc),
+            open=float(r["o"]),
+            high=float(r["h"]),
+            low=float(r["l"]),
+            close=float(r["c"]),
+            volume=float(r.get("v", 0.0)),
+        )
+        for r in rows
+    ]
+    return drop_forming_candle(candles, timeframe, now_utc=now_utc)
+
+
 def fetch_with_fallback(
     providers: Sequence[dict[str, Any]],
     timeframe: str,
@@ -221,7 +289,11 @@ def fetch_with_fallback(
         sym = prov["symbol"]
         label = prov.get("label", f"{p_type}:{sym}")
         try:
-            if p_type == "coinbase":
+            if p_type == "hyperliquid":
+                candles = _fetch_hyperliquid(sym, timeframe, now)
+            elif p_type == "okx":
+                candles = _fetch_okx(sym, timeframe, now)
+            elif p_type == "coinbase":
                 candles = _fetch_coinbase(sym, timeframe, now)
             elif p_type == "kraken":
                 candles = _fetch_kraken(sym, timeframe, now)

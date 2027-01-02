@@ -15,13 +15,12 @@ symbols:
     display_name: XAUUSD (Gold)
     enabled: false
     providers:
-      - type: yahoo
-        symbol: GC=F
-        label: Yahoo GC=F (Gold Futures)
-        include_pre_post: true
+      - type: hyperliquid
+        symbol: xyz:GOLD
+        label: Hyperliquid xyz:GOLD (Real-Time Gold Perp)
       - type: kraken
         symbol: XAUTUSD
-        label: Kraken XAUTUSD (Spot Gold Proxy)
+        label: Kraken XAUTUSD (Real-Time Spot Gold Proxy)
       - type: coinbase
         symbol: PAXG-USD
         label: Coinbase PAXG-USD (Spot Gold Proxy)
@@ -31,33 +30,28 @@ symbols:
     display_name: BTCUSD (Bitcoin)
     enabled: true
     providers:
+      - type: kraken
+        symbol: XBTUSD
+        label: Kraken XBTUSD (Real-Time)
+      - type: okx
+        symbol: BTC-USDT
+        label: OKX BTC-USDT (Real-Time)
       - type: coinbase
         symbol: BTC-USD
         label: Coinbase BTC-USD
-      - type: kraken
-        symbol: XBTUSD
-        label: Kraken XBTUSD
-      - type: yahoo
-        symbol: BTC-USD
-        label: Yahoo BTC-USD
     decimals: 2
 
   - id: NASDAQ
     display_name: NASDAQ (NAS100 / USTEC)
     enabled: true
     providers:
-      - type: yahoo
-        symbol: NQ=F
-        label: Yahoo NQ=F (Nasdaq-100 Futures)
-        include_pre_post: true
+      - type: hyperliquid
+        symbol: xyz:XYZ100
+        label: Hyperliquid xyz:XYZ100 (Real-Time NAS100 Perp)
       - type: yahoo
         symbol: QQQ
-        label: Yahoo QQQ (Extended Hours Proxy)
+        label: Yahoo QQQ (Delayed Backup Proxy)
         include_pre_post: true
-      - type: yahoo
-        symbol: "^NDX"
-        label: Yahoo ^NDX (Nasdaq-100 Index)
-        include_pre_post: false
     decimals: 2
 
 timeframes:
